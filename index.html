@@ -62,9 +62,18 @@ textarea{min-height:70px}
 <style>
 .ex{border:1px solid var(--line);border-radius:14px;padding:14px;margin-top:12px}
 .ex-head{display:flex;justify-content:space-between;gap:8px;align-items:center}
-.set{display:grid;grid-template-columns:28px minmax(0,1fr) minmax(0,1fr) 44px;gap:8px;align-items:end;margin-top:10px}
+.set{display:grid;grid-template-columns:24px minmax(0,1fr) minmax(0,1fr) 48px 36px;gap:8px;align-items:end;margin-top:10px}
 .set .n{font-weight:700;color:var(--mute);padding-bottom:12px}
 .set label{margin:0 0 4px;font-size:12px}
+.play{border:0;border-radius:12px;background:var(--btn);color:#fff;font-size:18px;min-height:48px;cursor:pointer}
+.play.on{background:var(--ok)}
+#tbar{position:fixed;left:0;right:0;bottom:0;z-index:20;background:var(--navy);color:#fff;padding:12px calc(env(safe-area-inset-right) + 16px) calc(env(safe-area-inset-bottom) + 12px) calc(env(safe-area-inset-left) + 16px);box-shadow:0 -4px 16px rgba(0,0,0,.25)}
+#tbar .in{max-width:720px;margin:0 auto;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+#tbar .info{flex:1 1 100%;font-size:14px;color:#dfe6f3}
+#tbar .clock{flex:1;font-size:40px;font-weight:700;line-height:1;color:#fff;font-variant-numeric:tabular-nums;white-space:nowrap}
+#tbar.done{background:var(--ok)}
+#tbar .btn{background:#fff;color:var(--navy)}
+body.timing main{padding-bottom:180px}
 .x{border:0;background:transparent;color:var(--red);font-size:22px;min-height:48px;cursor:pointer}
 .last{font-size:13px;color:var(--mute);margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .sum{display:flex;justify-content:space-between;align-items:center;gap:10px}
@@ -155,6 +164,11 @@ textarea{min-height:70px}
   </div>
 </section>
 </main>
+<div id="tbar" hidden role="timer" aria-live="polite"><div class="in">
+  <div class="info" id="t-info"></div><div class="clock" id="t-clock">0:00</div>
+  <button class="btn small" id="t-next" type="button" hidden>Nächste Einheit ▶</button>
+  <button class="btn small" id="t-stop" type="button">Stopp</button>
+</div></div>
 
 <script>
 {
@@ -247,7 +261,7 @@ function renderTraining(){
     it.sets.map((s,j)=>'<div class="set"><span class="n">'+(j+1)+'.</span>'+
       '<div><label for="lv'+i+'_'+j+'">Stufe</label><select id="lv'+i+'_'+j+'" data-act="lvl" data-i="'+i+'" data-j="'+j+'">'+opt(LEVELS,s.lvl)+'</select></div>'+
       '<div><label for="mn'+i+'_'+j+'">Minuten</label><select id="mn'+i+'_'+j+'" data-act="min" data-i="'+i+'" data-j="'+j+'">'+opt(MINS,s.min)+'</select></div>'+
-      '<button class="x" aria-label="Einheit entfernen" data-act="rmset" data-i="'+i+'" data-j="'+j+'" type="button">×</button></div>').join('')+
+      '<button class="play'+(timer&&timer.i===i&&timer.j===j&&!timer.done?' on':'')+'" aria-label="Timer starten" data-act="timer" data-i="'+i+'" data-j="'+j+'" type="button">▶</button><button class="x" aria-label="Einheit entfernen" data-act="rmset" data-i="'+i+'" data-j="'+j+'" type="button">×</button></div>').join('')+
     (it.sets.length<4?'<div class="row" style="margin-top:10px"><button class="btn sec small" data-act="addset" data-i="'+i+'" type="button">+ Einheit ('+(it.sets.length+1)+'/4)</button></div>':'<p class="muted" style="margin:10px 0 0">Maximal 4 Einheiten</p>')+
     '<p class="muted" style="margin:8px 0 0">Summe: '+fmtMin(exMin(it))+'</p></div>';
   }).join('');
@@ -273,6 +287,7 @@ $('items').addEventListener('click',e=>{
   if(a==='rmex')draft.items.splice(i,1);
   else if(a==='addset'&&it.sets.length<4){const p=it.sets[it.sets.length-1];it.sets.push({lvl:p?Math.min(12,p.lvl+0.5):2.5,min:p?p.min:1})}
   else if(a==='rmset'){it.sets.splice(j,1);if(!it.sets.length)draft.items.splice(i,1)}
+  else if(a==='timer'){startTimer(i,j);return}
   else if(a==='copy'){const l=lastFor(it.ex);if(l)it.sets=l.sets.map(s=>({lvl:s.lvl,min:s.min}))}
   else return;
   saveDraft();renderTraining();
@@ -369,6 +384,44 @@ $('f-import').addEventListener('change',async e=>{
   }catch(err){m.style.color='var(--red)';m.textContent='Datei konnte nicht gelesen werden.'}
   e.target.value='';
 });
+
+/* ---------- Timer ---------- */
+let timer=null,tick=null,actx=null,wake=null;
+function unlockAudio(){
+  try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch(e){}
+  try{if(!actx)actx=new (window.AudioContext||window.webkitAudioContext)();actx.resume();
+    const o=actx.createOscillator(),g=actx.createGain();g.gain.value=0.0001;o.connect(g).connect(actx.destination);o.start();o.stop(actx.currentTime+0.05)}catch(e){}
+}
+function beep(){
+  if(!actx)return;try{actx.resume();const t0=actx.currentTime+0.05;
+  for(let k=0;k<3;k++){const o=actx.createOscillator(),g=actx.createGain();o.type='sine';o.frequency.value=k===2?1320:880;
+    const t=t0+k*0.45;g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(0.6,t+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+(k===2?0.7:0.3));
+    o.connect(g).connect(actx.destination);o.start(t);o.stop(t+0.75)}}catch(e){}
+}
+async function keepAwake(on){
+  try{if(on&&'wakeLock' in navigator&&!wake){wake=await navigator.wakeLock.request('screen');wake.addEventListener('release',()=>{wake=null})}
+    else if(!on&&wake){await wake.release();wake=null}}catch(e){wake=null}
+}
+const mmss=ms=>{const s=Math.max(0,Math.ceil(ms/1000));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+function startTimer(i,j){
+  const it=draft.items[i],st=it&&it.sets[j];if(!st)return;
+  unlockAudio();keepAwake(true);
+  timer={i,j,end:Date.now()+st.min*60000,done:false,label:it.ex+' · Einheit '+(j+1)+' · Stufe '+num(st.lvl)+' · '+num(st.min)+' min'};
+  $('tbar').hidden=false;$('tbar').classList.remove('done');document.body.classList.add('timing');
+  $('t-info').textContent=timer.label;$('t-next').hidden=true;$('t-stop').textContent='Stopp';
+  clearInterval(tick);tick=setInterval(updTimer,250);updTimer();renderTraining();
+}
+function updTimer(){
+  if(!timer||timer.done)return;const left=timer.end-Date.now();
+  $('t-clock').textContent=mmss(left);
+  if(left<=0){timer.done=true;clearInterval(tick);beep();keepAwake(false);
+    $('tbar').classList.add('done');$('t-clock').textContent='Zeit um!';$('t-stop').textContent='Schließen';
+    const it=draft.items[timer.i];$('t-next').hidden=!(it&&it.sets[timer.j+1]);renderTraining()}
+}
+function stopTimer(){clearInterval(tick);timer=null;keepAwake(false);$('tbar').hidden=true;document.body.classList.remove('timing');renderTraining()}
+$('t-stop').addEventListener('click',stopTimer);
+$('t-next').addEventListener('click',()=>{if(timer)startTimer(timer.i,timer.j+1)});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&timer&&!timer.done){keepAwake(true);updTimer()}});
 
 function renderAll(){renderTraining();renderHist();renderEx()}
 window.claude?.hot?.snapshot?.(()=>({draft}));
